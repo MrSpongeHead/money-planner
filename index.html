@@ -257,7 +257,7 @@ h1:focus{outline:none}
 /* ===== Money Planner – core: storage, dates, money maths ===== */
 
 var STORE_KEY = 'moneyPlanner.v1';
-var APP_VERSION = '1.10.1';
+var APP_VERSION = '1.10.2';
 
 function uid() { return Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4); }
 
@@ -1291,7 +1291,7 @@ function vItem(kind, id) {
     ui.item = { key: kind + '/' + id, name: src ? src.name : '', amount: src ? String(src.amount) : '', freq: uiFreq, n: un, unit: unit, date: start, added: src ? (src.added || '') : '', shift: src ? (src.shift || 'none') : (kind === 'inc' ? 'before' : 'none'), err: '' };
   }
   var f = ui.item, isNew = id === 'new';
-  var back = ui.itemBack || 'inout';
+  var back = ui.itemBack || defBack('item');
   var h = backHeader((isNew ? 'Add ' : 'Change ') + (kind === 'inc' ? 'money coming in' : 'a regular bill'), back);
   h += '<label class="fld">Name<input class="inp" data-bind="item.name" value="' + esc(f.name) + '" placeholder="' + (kind === 'inc' ? 'For example: Wages' : 'For example: Rent') + '"></label>';
   h += '<label class="fld">How much? (£)<input class="inp" data-bind="item.amount" inputmode="decimal" value="' + esc(f.amount) + '" placeholder="0.00"></label>';
@@ -1354,7 +1354,7 @@ function saveItem(kind, id) {
   if (kind === 'inc') data.shift = f.shift || 'none';
   if (id === 'new') { data.id = uid(); data.added = iso(today()); data.category = kind === 'inc' ? 'Wages' : 'Bills'; list.push(data); }
   else list.forEach(function (x) { if (x.id === id) Object.keys(data).forEach(function (k) { x[k] = data[k]; }); });
-  save(); ui.item = null; toast('Saved'); go(ui.itemBack || 'inout');
+  save(); ui.item = null; toast('Saved'); go(ui.itemBack || defBack('item'));
 }
 
 /* ===== Money Planner – cards, warnings, buying, extras ===== */
@@ -1389,7 +1389,7 @@ function vCard(id) {
   if (!ui.card || ui.card.key !== id) {
     ui.card = { key: id, name: src ? src.name : '', colour: src ? src.colour : COLOURS[0][1], balance: src ? String(src.balance || 0) : '', limit: src && src.limit ? String(src.limit) : '', apr: src && src.apr ? String(src.apr) : '', payDay: src ? String(src.payDay || '') : '', payment: src && src.payment ? String(src.payment) : '', zeroDeal: src ? !!src.zeroDeal : false, zeroEnds: src ? (src.zeroEnds || '') : '', payFull: src ? !!src.payFull : false, stmtDay: src && src.stmtDay ? String(src.stmtDay) : '', billQ: '', billAmt: '', billDue: '', pay: '', err: '' };
   }
-  var f = ui.card, back = ui.cardBack || 'cards';
+  var f = ui.card, back = ui.cardBack || defBack('card');
   var h = backHeader(isNew ? 'Add a card or store account' : 'Change this card', back, { sub: ui.cardBack && ui.cardBack.indexOf('setup') === 0 ? 'Setting up · step 3 of 6' : '' });
   h += '<div class="card tight row"><span class="tiny muted">How it will look:</span><span class="swatch" style="background:' + esc(f.colour) + '"></span><span class="grow" style="font-weight:700" data-pv="title">' + esc(f.name || 'Name') + '</span><span style="font-weight:700" data-pv="owed">' + money0(num(f.balance) || 0) + ' owed</span></div>';
   h += '<label class="fld">Name (what I call it)<input class="inp" data-bind="card.name" value="' + esc(f.name) + '" placeholder="For example: the name on the card"></label>';
@@ -1458,7 +1458,7 @@ function saveCard(id) {
   if (sensitive && needPin('saveCard', id)) return;
   if (src) Object.keys(data).forEach(function (k) { src[k] = data[k]; });
   else { data.id = uid(); data.lastPaid = null; S.accounts.push(data); }
-  save(); ui.card = null; toast('Saved'); go(ui.cardBack || 'cards');
+  save(); ui.card = null; toast('Saved'); go(ui.cardBack || defBack('card'));
 }
 
 function vInterest() {
@@ -1595,7 +1595,7 @@ function vPot(id) {
   S.pots.forEach(function (p) { if (p.id === id) src = p; });
   if (!isNew && !src) return backHeader('Pot not found', 'pots');
   if (!ui.pot || ui.pot.key !== id) ui.pot = { key: id, name: src ? src.name : '', colour: src ? src.colour : COLOURS[4][1], saved: src ? String(src.saved || 0) : '', goal: src && src.goal ? String(src.goal) : '', monthly: src ? String(src.nextMonthly != null ? src.nextMonthly : (src.monthly || '')) : '', by: src ? (src.by || '') : '', move: '', err: '' };
-  var f = ui.pot, back = ui.potBack || 'pots';
+  var f = ui.pot, back = ui.potBack || defBack('pot');
   var h = backHeader(isNew ? 'New savings pot' : esc(src.name), back);
   if (!isNew) {
     h += '<section class="card"><div class="row between"><span class="muted">In this pot</span><span class="mid">' + money(src.saved || 0) + '</span></div>' +
@@ -1635,7 +1635,7 @@ function savePot(id) {
   else { data.id = uid(); data.saved = num(f.saved) > 0 ? round2(num(f.saved)) : 0; var lp = lastPayday(); data.lastAdded = lp ? monthKey(lp) : monthKey(today()); data.saved = round2(data.saved + (data.monthly || 0)); S.pots.push(data); }
   save(); ui.pot = null;
   var np = nextPayday(addDays(today(), 1));
-  toast(pending ? 'Saved – ' + money(monthly) + ' a month starts ' + (np ? 'on ' + dayMonth(np) : 'next pay day') : 'Saved'); go(ui.potBack || 'pots');
+  toast(pending ? 'Saved – ' + money(monthly) + ' a month starts ' + (np ? 'on ' + dayMonth(np) : 'next pay day') : 'Saved'); go(ui.potBack || defBack('pot'));
 }
 
 /* ---------- Good days ---------- */
@@ -2067,7 +2067,7 @@ function vDebt(id) {
       balance: src ? String(src.balance || 0) : '', original: src && src.original ? String(src.original) : '', apr: src && src.apr ? String(src.apr) : '',
       payment: src && src.payment ? String(src.payment) : '', payDay: src ? String(src.payDay || '') : '', pay: '', err: '' };
   }
-  var f = ui.debt, back = ui.debtBack || 'cards', t = debtType(f.type);
+  var f = ui.debt, back = ui.debtBack || defBack('debt'), t = debtType(f.type);
   var h = backHeader(isNew ? 'Add a debt or loan' : 'Change this debt', back, { sub: back.indexOf('setup') === 0 ? 'Setting up · step 3 of 6' : '' });
   h += '<div class="card tight row">' + debtIcon(f) + '<span class="grow col"><b data-pv="title">' + esc(f.name || f.owedTo || t[1]) + '</b><span class="small muted">' + t[1] + (f.owedTo && f.name ? ' · owed to ' + esc(f.owedTo) : '') + '</span></span><b data-pv="owed">' + money0(num(f.balance) || 0) + ' owed</b></div>';
   h += '<section class="col" style="gap:.5rem"><h2 class="sec-title">What kind of debt is it?</h2><div class="grid2">' + DEBT_TYPES.map(function (x) {
@@ -2081,7 +2081,7 @@ function vDebt(id) {
   h += '<div class="grid2"><label class="fld">Owed now (£)<input class="inp" data-bind="debt.balance" inputmode="decimal" value="' + esc(f.balance) + '"></label>' +
     '<label class="fld">It started at (£)<input class="inp" data-bind="debt.original" inputmode="decimal" value="' + esc(f.original) + '" placeholder="optional"></label>' +
     '<label class="fld">I pay each month (£)<input class="inp" data-bind="debt.payment" inputmode="decimal" value="' + esc(f.payment) + '" placeholder="0"></label>' +
-    '<label class="fld">Payment day<input class="inp" data-bind="debt.payDay" inputmode="numeric" value="' + esc(f.payDay) + '" placeholder="1–31"></label></div>';
+    '<label class="fld">Payment due day<input class="inp" data-bind="debt.payDay" inputmode="numeric" value="' + esc(f.payDay) + '" placeholder="1–31"></label></div>';
   h += '<p class="small muted">“It started at” lets the app show how much is paid off. The monthly payment is set aside like a bill.</p>';
   h += '<label class="fld">APR (%)<span class="hint">' + (f.type === 'person' || f.type === 'arrears' || f.type === 'bnpl' ? 'Usually there is no interest on this kind of debt – leave it empty.' : 'On the agreement or statement. Leave empty if there is no interest.') + '</span><input class="inp" data-bind="debt.apr" inputmode="decimal" value="' + esc(f.apr) + '"></label>';
   if (f.err) h += '<p class="err" role="alert">' + f.err + '</p>';
@@ -2102,7 +2102,7 @@ function saveDebt(id) {
   if (sensitive && needPin('saveDebt', id)) return;
   if (src) Object.keys(data).forEach(function (k) { src[k] = data[k]; });
   else { data.id = uid(); data.lastPaid = null; S.debts.push(data); }
-  save(); ui.debt = null; ui.oweTab = 'debts'; toast('Saved'); go(ui.debtBack || 'cards');
+  save(); ui.debt = null; ui.oweTab = 'debts'; toast('Saved'); go(ui.debtBack || defBack('debt'));
 }
 
 /* ---------- sharing out money left from last month ---------- */
@@ -2228,7 +2228,7 @@ function applySettings() {
 function resolve(r) {
   var parts = r.split('/'), base = parts[0];
   if (!isStandalone() && !skipInstall() && base !== 'install') return { base: 'install', html: vInstall };
-  var setupFree = { setup: 1, item: 1, card: 1, pot: 1, pin: 1, install: 1 };
+  var setupFree = { setup: 1, item: 1, card: 1, debt: 1, pot: 1, pin: 1, install: 1 };
   if (!S.setupDone && !setupFree[base]) return { base: 'setup', html: vSetup, redirect: 'setup' };
   if (S.setupDone && !S.tourDone && base !== 'tour') return { base: 'tour', html: function () { return vTour(1); }, redirect: 'tour/1' };
   if (base === 'today') {
@@ -2378,7 +2378,7 @@ var ACTIONS = {
   askDelItem: function (el) { ui.confirm = { title: 'Delete this?', text: 'It will be taken off my regular list and my spending money will be worked out again.', yes: 'Yes, delete', act: 'delItem', id: el.getAttribute('data-kind') + '/' + el.getAttribute('data-id') }; render(); },
   delItem: function (spec) {
     var p = spec.split('/'), list = p[0] === 'inc' ? 'incomes' : 'bills';
-    S[list] = S[list].filter(function (x) { return x.id !== p[1]; }); save(); ui.item = null; toast('Deleted'); go(ui.itemBack || 'inout');
+    S[list] = S[list].filter(function (x) { return x.id !== p[1]; }); save(); ui.item = null; toast('Deleted'); go(ui.itemBack || defBack('item'));
   },
   txMenu: function (el) { var id = el.getAttribute('data-id'), t = S.tx.filter(function (x) { return x.id === id; })[0]; if (!t) return; ui.confirm = { title: 'Delete “' + esc(t.name) + '”?', text: money2(t.amount) + ' on ' + longDate(parseISO(t.date)) + '. Delete it if it was added by mistake.', yes: 'Yes, delete', act: 'delTx', id: id }; render(); },
   delTx: function (id) {
@@ -2431,9 +2431,9 @@ var ACTIONS = {
     ui.debt.balance = String(d.balance); ui.debt.pay = ''; ui.debt.err = ''; toast(d.balance > 0 ? money2(amt) + ' taken off' : 'Paid off – well done!'); render();
   },
   askDelDebt: function (el) { ui.confirm = { title: 'Delete this debt?', text: 'It and its monthly payment will be removed from the app.', yes: 'Yes, delete', act: 'delDebt', id: el.getAttribute('data-id') }; render(); },
-  delDebt: function (id) { if (needPin('delDebt', id)) return; S.debts = S.debts.filter(function (d) { return d.id !== id; }); save(); ui.debt = null; toast('Deleted'); go(ui.debtBack || 'cards'); },
+  delDebt: function (id) { if (needPin('delDebt', id)) return; S.debts = S.debts.filter(function (d) { return d.id !== id; }); save(); ui.debt = null; toast('Deleted'); go(ui.debtBack || defBack('debt')); },
   askDelCard: function (el) { ui.confirm = { title: 'Delete this card?', text: 'Its balance and payment will be removed from the app.', yes: 'Yes, delete', act: 'delCard', id: el.getAttribute('data-id') }; render(); },
-  delCard: function (id, confirmed) { if (needPin('delCard', id)) return; S.accounts = S.accounts.filter(function (a) { return a.id !== id; }); save(); ui.card = null; toast('Deleted'); go(ui.cardBack || 'cards'); },
+  delCard: function (id, confirmed) { if (needPin('delCard', id)) return; S.accounts = S.accounts.filter(function (a) { return a.id !== id; }); save(); ui.card = null; toast('Deleted'); go(ui.cardBack || defBack('card')); },
   ackWarn: function () { var c = calc(); S.lastWarn = iso(today()) + ':' + c.status; save(); go('today'); },
   warnSpent: function () { var c = calc(); S.lastWarn = iso(today()) + ':' + c.status; save(); ui.inoutTab = 'oneoff'; go('inout'); },
   checkBuy: function () {
@@ -2460,7 +2460,7 @@ var ACTIONS = {
   potIn: function (el) { potMove(el.getAttribute('data-id'), 1); },
   potOut: function (el) { potMove(el.getAttribute('data-id'), -1); },
   askDelPot: function (el) { ui.confirm = { title: 'Delete this pot?', text: 'The pot will be removed. Any money in it is not moved anywhere by the app.', yes: 'Yes, delete', act: 'delPot', id: el.getAttribute('data-id') }; render(); },
-  delPot: function (id) { if (needPin('delPot', id)) return; S.pots = S.pots.filter(function (p) { return p.id !== id; }); if (S.settings.keep.potId === id) S.settings.keep.potId = ''; save(); ui.pot = null; toast('Deleted'); go(ui.potBack || 'pots'); },
+  delPot: function (id) { if (needPin('delPot', id)) return; S.pots = S.pots.filter(function (p) { return p.id !== id; }); if (S.settings.keep.potId === id) S.settings.keep.potId = ''; save(); ui.pot = null; toast('Deleted'); go(ui.potBack || defBack('pot')); },
   ciAdd: function () { ui.add = newAdd('checkin'); go('add'); },
   ciMatch: function (el) { ui.ciOk = ui.ciOk || {}; ui.ciOk[el.getAttribute('data-id')] = true; render(); },
   ciChange: function (el) { var id = el.getAttribute('data-id'); ui.card = null; ui.debt = null; ui.cardBack = 'checkin'; ui.debtBack = 'checkin'; go((acct(id) ? 'card/' : 'debt/') + id); },
@@ -2702,6 +2702,20 @@ document.addEventListener('change', function (e) {
 document.addEventListener('keydown', function (e) {
   if (e.key === 'Escape' && (ui.help || ui.confirm)) { ui.help = false; ui.confirm = null; render(); }
 });
+/* where the Back button and Save go from a form: the screen the form was opened from */
+function setBacks(r) {
+  var base = r.split('/')[0];
+  if (base === 'setup') { ui.itemBack = r; ui.cardBack = r; ui.potBack = r; ui.debtBack = r; }
+  else if (base === 'checkin') { ui.cardBack = 'checkin'; ui.debtBack = 'checkin'; }
+  else if (base === 'inout') ui.itemBack = 'inout';
+  else if (base === 'cards') { ui.cardBack = 'cards'; ui.debtBack = 'cards'; }
+  else if (base === 'pots') ui.potBack = 'pots';
+  else if (base === 'leftover') ui.potBack = 'leftover';
+}
+function defBack(kind) {
+  if (!S.setupDone) return { item: 'setup', card: 'setup/3', debt: 'setup/3', pot: 'setup/4' }[kind];
+  return { item: 'inout', card: 'cards', debt: 'cards', pot: 'pots' }[kind];
+}
 window.addEventListener('hashchange', function () {
   var r = route(), base = r.split('/')[0], prev = lastRoute ? lastRoute.split('/')[0] : '';
   if (base !== 'pin') {
@@ -2712,12 +2726,7 @@ window.addEventListener('hashchange', function () {
     if (base !== 'debt') ui.debt = null;
     if (base !== 'fullpay') ui.fullpay = null;
   }
-  if (base === 'setup') { ui.itemBack = r; ui.cardBack = r; ui.potBack = r; ui.debtBack = r; }
-  else if (base === 'checkin') { ui.cardBack = 'checkin'; ui.debtBack = 'checkin'; }
-  else if (base === 'inout') ui.itemBack = 'inout';
-  else if (base === 'cards') { ui.cardBack = 'cards'; ui.debtBack = 'cards'; }
-  else if (base === 'pots') ui.potBack = 'pots';
-  else if (base === 'leftover') ui.potBack = 'leftover';
+  setBacks(r);
   if (base === 'checkin' && ['card', 'debt', 'add', 'pin', 'checkin'].indexOf(prev) < 0) ui.ciStep = 0;
   ui.help = false; ui.confirm = null;
   render();
@@ -2732,6 +2741,7 @@ document.addEventListener('visibilitychange', function () { if (!document.hidden
   if (!S.startDate && S.setupDone) S.startDate = iso(today());
   if (S.setupDone) applyMonthlyPots();
   save();
+  setBacks(route());
   render();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('sw.js').catch(function () {});

@@ -257,7 +257,7 @@ h1:focus{outline:none}
 /* ===== Money Planner – core: storage, dates, money maths ===== */
 
 var STORE_KEY = 'moneyPlanner.v1';
-var APP_VERSION = '1.10.2';
+var APP_VERSION = '1.11.0';
 
 function uid() { return Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4); }
 
@@ -393,10 +393,24 @@ function spreadStart(b) {
   for (var i = 0; i < k - 1; i++) pr = period(addDays(pr.start, -1));
   return pr.start <= period(added).start ? iso(added) : pr.startIso;
 }
+/* a change of amount on a regular item can wait until the next money month: nextAmount from nextFrom.
+   Once that day comes it becomes the amount, and the old one is kept (prevAmount before prevBefore) so
+   last month's figures stay as they were. */
+function amtOn(b, dIso) {
+  if (b.nextFrom && dIso >= b.nextFrom) return b.nextAmount;
+  if (b.prevBefore && dIso < b.prevBefore) return b.prevAmount;
+  return b.amount;
+}
+function foldAmount(b, dIso) {
+  if (b.nextFrom && dIso >= b.nextFrom) { b.prevAmount = b.amount; b.prevBefore = b.nextFrom; b.amount = b.nextAmount; delete b.nextAmount; delete b.nextFrom; return true; }
+  return false;
+}
+function foldAmounts() { var t = iso(today()), ch = false; S.incomes.concat(S.bills).forEach(function (b) { if (foldAmount(b, t)) ch = true; }); return ch; }
+function nextMoneyMonth(d) { return period(period(d || today()).next).start; }
 function isSpread(b) { return b.freq === 'yearly' || (b.freq === 'nmonths' && b.n >= 2) || (b.freq === 'nweeks' && b.n >= 5); }
 function setAside(b, d) {
   d = d || today();
-  var share = perMonth(b.amount, b.freq, b.n);
+  var share = perMonth(amtOn(b, iso(d)), b.freq, b.n);
   var added = parseISO(b.added || S.startDate || iso(d)); if (added > d) added = d;
   var first = parseISO(spreadStart(b)); if (first < added) first = added;
   var starts = {}, pr = period(first), guard = 0;
@@ -404,12 +418,12 @@ function setAside(b, d) {
   for (pr = period(pr.next); pr.start <= d && guard < 80; pr = period(pr.next), guard++) starts[pr.startIso] = true;
   var bal = 0, paidAny = false;
   for (var x = added, i = 0; x <= d && i < 3000; x = addDays(x, 1), i++) {
-    if (starts[iso(x)]) bal += share;
-    if (nominalOccurs(b, x)) { bal = Math.max(0, bal - b.amount); paidAny = true; }
+    if (starts[iso(x)]) bal += perMonth(amtOn(b, iso(x)), b.freq, b.n);
+    if (nominalOccurs(b, x)) { bal = Math.max(0, bal - amtOn(b, iso(x))); paidAny = true; }
   }
-  var next = nextNominal(b, addDays(d, 1)), proj = bal;
-  if (next) { guard = 0; for (pr = period(period(d).next); pr.start <= next && guard < 80; pr = period(pr.next), guard++) proj += share; }
-  return { share: share, saved: Math.min(bal, b.amount), target: b.amount, next: next, short: next ? Math.max(0, round2(b.amount - proj)) : 0, first: !paidAny };
+  var next = nextNominal(b, addDays(d, 1)), proj = bal, tgt = next ? amtOn(b, iso(next)) : amtOn(b, iso(d));
+  if (next) { guard = 0; for (pr = period(period(d).next); pr.start <= next && guard < 80; pr = period(pr.next), guard++) proj += perMonth(amtOn(b, pr.startIso), b.freq, b.n); }
+  return { share: share, saved: Math.min(bal, tgt), target: tgt, next: next, short: next ? Math.max(0, round2(tgt - proj)) : 0, first: !paidAny };
 }
 function nextNominal(item, from) { for (var i = 0; i <= 800; i++) { var x = addDays(from, i); if (nominalOccurs(item, x)) return x; } return null; }
 function freqLabel(item) {
@@ -532,8 +546,8 @@ function payoff(x, from) {
 function shareCounts(b, pr) { return !isSpread(b) || spreadStart(b) <= pr.endIso; }
 function plan(d) {
   var inc = 0, out = 0, sav = 0, pr = period(d || today());
-  S.incomes.forEach(function (i) { inc += perMonth(i.amount, i.freq, i.n); });
-  allBills().forEach(function (b) { if (shareCounts(b, pr)) out += perMonth(b.amount, b.freq, b.n); });
+  S.incomes.forEach(function (i) { inc += perMonth(amtOn(i, pr.startIso), i.freq, i.n); });
+  allBills().forEach(function (b) { if (shareCounts(b, pr)) out += perMonth(amtOn(b, pr.startIso), b.freq, b.n); });
   S.pots.forEach(function (p) { sav += p.monthly || 0; });
   var k = keepAmount(), shown = S.settings.keep && S.settings.keep.show;
   // when the keep-back amount is hidden it is shown as part of "Saving", so it never looks like spare money
@@ -610,7 +624,7 @@ function moneyToCome(d) {
   d = d || today();
   var pr = period(d), out = [];
   for (var x = addDays(d, 1); iso(x) <= pr.endIso; x = addDays(x, 1)) {
-    S.incomes.forEach(function (i) { if (occursOn(i, x)) out.push({ name: i.name, amount: i.amount, date: x }); });
+    S.incomes.forEach(function (i) { if (occursOn(i, x)) out.push({ name: i.name, amount: amtOn(i, iso(x)), date: x }); });
   }
   return { list: out, total: round2(out.reduce(function (s, o) { return s + o.amount; }, 0)) };
 }
@@ -946,7 +960,12 @@ function upcomingBills(from, days) {
   var out = [];
   for (var i = 0; i < days; i++) {
     var d = addDays(from, i);
-    allBills().forEach(function (b) { if (occursOn(b, d)) out.push({ b: b, d: d, inDays: i }); });
+    allBills().forEach(function (b) {
+      if (!occursOn(b, d)) return;
+      var a = amtOn(b, iso(d)), bb = b;
+      if (a !== b.amount) { bb = {}; for (var key in b) bb[key] = b[key]; bb.amount = a; }
+      out.push({ b: bb, d: d, inDays: i });
+    });
     var k = iso(d);
     S.accounts.forEach(function (a) { if (hasStmt(a) && a.bill && a.bill.due === k && a.bill.amount > 0) out.push({ b: { name: a.name + ' bill', amount: a.bill.amount, category: 'Card payment', isCard: true, accountId: a.id, cardBill: true }, d: d, inDays: i }); });
     S.tx.forEach(function (t) { if (t.date === k && isAhead(t)) out.push({ b: { name: t.name, amount: t.amount, category: t.category, oneOff: true }, d: d, inDays: i }); });
@@ -1197,14 +1216,14 @@ function vInOut() {
   h += seg('inoutTab', [['regular', 'Regular'], ['oneoff', 'One-offs (' + oneoffs.length + ')']], ui.inoutTab);
   if (ui.inoutTab === 'regular') {
     h += '<section class="list"><h2 class="sec-title ok-ink">' + ic('down', 18) + 'Money in</h2>';
-    h += S.incomes.length ? S.incomes.map(function (i) { return '<a class="item" href="#item/inc/' + i.id + '"><span class="grow col"><span class="name">' + esc(i.name) + '</span><span class="meta">' + freqText(i) + shareLabel(i) + '</span></span><span class="amt">' + money(i.amount) + '</span></a>'; }).join('') : '<p class="muted small">Nothing added yet.</p>';
+    h += S.incomes.length ? S.incomes.map(function (i) { return '<a class="item" href="#item/inc/' + i.id + '"><span class="grow col"><span class="name">' + esc(i.name) + '</span><span class="meta">' + freqText(i) + shareLabel(i) + pendingLabel(i) + '</span></span><span class="amt">' + money(i.amount) + '</span></a>'; }).join('') : '<p class="muted small">Nothing added yet.</p>';
     h += '<a class="linkbtn" href="#item/inc/new">+ Add money coming in</a></section>';
     var bills = allBills().slice().sort(function (a, b) { return perMonth(b.amount, b.freq, b.n) - perMonth(a.amount, a.freq, a.n); });
     h += '<section class="list"><h2 class="sec-title">' + ic('up', 18) + 'Money out</h2>';
     h += bills.length ? bills.map(function (b) {
       var paid = b.freq === 'monthly' && dueDayInMonth(b, d.getFullYear(), d.getMonth()) < d.getDate() && (b.isCard ? (acct(b.accountId) || {}).lastPaid === monthKey(d) : b.isDebt ? (debt(b.debtId) || {}).lastPaid === monthKey(d) : true);
       var href = b.isCard ? '#card/' + b.accountId : b.isDebt ? '#debt/' + b.debtId : '#item/bill/' + b.id;
-      var top = (b.isCard || b.isDebt ? '<span class="swatch sm" style="background:' + esc(b.colour) + '"></span>' : '') + '<span class="grow col"><span class="name">' + esc(b.name) + '</span><span class="meta">' + freqText(b) + shareLabel(b) + '</span></span>' +
+      var top = (b.isCard || b.isDebt ? '<span class="swatch sm" style="background:' + esc(b.colour) + '"></span>' : '') + '<span class="grow col"><span class="name">' + esc(b.name) + '</span><span class="meta">' + freqText(b) + shareLabel(b) + pendingLabel(b) + '</span></span>' +
         (paid ? '<span class="flag ok-ink">' + sig('ok', 18) + 'Paid</span>' : '') + '<span class="amt">' + money(b.amount) + '</span>';
       if (!isSpread(b)) return '<a class="item" href="' + href + '">' + top + '</a>';
       return '<a class="item" href="' + href + '" style="flex-direction:column;align-items:stretch;gap:.4rem"><span class="row">' + top + '</span>' + setAsideHtml(b) + '</a>';
@@ -1227,6 +1246,9 @@ function vInOut() {
   return h;
 }
 
+function pendingLabel(x) {
+  return x.nextFrom && x.nextFrom > iso(today()) ? ' · ' + money(x.nextAmount) + ' from ' + dayMonth(parseISO(x.nextFrom)) : '';
+}
 function shareLabel(x) {
   if (x.freq === 'monthly' || !x.freq || x.freq === 'once') return '';
   return ' · counts as ' + money(round2(perMonth(x.amount, x.freq, x.n))) + ' a month';
@@ -1267,10 +1289,10 @@ function vCalendar() {
   var sd = new Date(y, m, ui.calSel), rows = '';
   allBills().forEach(function (b) {
     if (!occursOn(b, sd)) return;
-    rows += '<div class="row between"><span>' + esc(b.name) + '</span><b>' + money(b.amount) + '</b></div>';
+    rows += '<div class="row between"><span>' + esc(b.name) + '</span><b>' + money(amtOn(b, iso(sd))) + '</b></div>';
     if (b.freq !== 'monthly' && b.freq !== 'weekly') rows += '<span class="small muted" style="margin-top:-.3rem">Counts as ' + money(round2(perMonth(b.amount, b.freq, b.n))) + ' a month, so it is already set aside.</span>';
   });
-  S.incomes.forEach(function (b) { if (occursOn(b, sd)) rows += '<div class="row between ok-ink"><span>' + esc(b.name) + ' (in)</span><b>' + money(b.amount) + '</b></div>'; });
+  S.incomes.forEach(function (b) { if (occursOn(b, sd)) rows += '<div class="row between ok-ink"><span>' + esc(b.name) + ' (in)</span><b>' + money(amtOn(b, iso(sd))) + '</b></div>'; });
   if (bankHoliday(sd)) rows += '<div class="row small muted">' + ic('cal', 16) + 'Bank holiday: ' + esc(bankHoliday(sd)) + '</div>';
   txOn(iso(sd)).forEach(function (tx) { rows += '<div class="row between"><span>' + esc(tx.name) + (tx.type === 'in' ? ' (in)' : '') + '</span><b>' + money2(tx.amount) + '</b></div>' + (isAhead(tx) ? '<span class="small muted" style="margin-top:-.3rem">One-off, already set aside – it does not touch my spending money on the day.</span>' : ''); });
   h += '<section class="card"><span class="muted small">' + longDate(sd) + '</span>' + (rows || '<span class="muted">Nothing on this day.</span>') +
@@ -1288,13 +1310,14 @@ function vItem(kind, id) {
     var uiFreq = src ? src.freq : 'monthly', un = '2', unit = 'months';
     if (src && src.freq === 'nmonths' && src.n === 3) uiFreq = 'q3';
     else if (src && (src.freq === 'nweeks' || src.freq === 'nmonths')) { uiFreq = 'custom'; un = String(src.n); unit = src.freq === 'nweeks' ? 'weeks' : 'months'; }
-    ui.item = { key: kind + '/' + id, name: src ? src.name : '', amount: src ? String(src.amount) : '', freq: uiFreq, n: un, unit: unit, date: start, added: src ? (src.added || '') : '', shift: src ? (src.shift || 'none') : (kind === 'inc' ? 'before' : 'none'), err: '' };
+    ui.item = { key: kind + '/' + id, name: src ? src.name : '', amount: src ? String(src.amount) : '', freq: uiFreq, n: un, unit: unit, date: start, when: '', added: src ? (src.added || '') : '', shift: src ? (src.shift || 'none') : (kind === 'inc' ? 'before' : 'none'), err: '' };
   }
   var f = ui.item, isNew = id === 'new';
   var back = ui.itemBack || defBack('item');
   var h = backHeader((isNew ? 'Add ' : 'Change ') + (kind === 'inc' ? 'money coming in' : 'a regular bill'), back);
   h += '<label class="fld">Name<input class="inp" data-bind="item.name" value="' + esc(f.name) + '" placeholder="' + (kind === 'inc' ? 'For example: Wages' : 'For example: Rent') + '"></label>';
   h += '<label class="fld">How much? (£)<input class="inp" data-bind="item.amount" inputmode="decimal" value="' + esc(f.amount) + '" placeholder="0.00"></label>';
+  if (!isNew) h += '<div data-iv="amtwhen">' + amtWhenHtml(f) + '</div>';
   h += '<section class="col" style="gap:.5rem"><h2 class="sec-title">How often?</h2>' + seg('item.freq', [['weekly', 'Weekly'], ['fourweekly', 'Every 4 weeks'], ['monthly', 'Monthly'], ['q3', 'Every 3 months'], ['yearly', 'Yearly'], ['custom', 'Something else']], f.freq, 2) +
     (f.freq === 'custom' ? '<div class="card tight"><b>Every</b><div class="row"><input class="inp" style="width:5rem;flex:none;text-align:center" data-bind="item.n" inputmode="numeric" aria-label="How many" value="' + esc(f.n) + '"><div class="grow">' + seg('item.unit', [['weeks', 'weeks'], ['months', 'months']], f.unit) + '</div></div><span class="small muted">For example: every 2 weeks, or every 6 months.</span></div>' : '') + '</section>';
   h += '<div data-iv="share">' + itemShareHtml(f) + '</div>';
@@ -1334,6 +1357,21 @@ function itemShareHtml(f) {
   }
   return '<div class="card soft tight small">' + ic('info', 18) + ' <span>About <b>' + money2(perMonth(num(f.amount), fr.freq, fr.n)) + ' a month</b> is counted for this, so the cost is spread out.' + when + '</span></div>';
 }
+/* when the amount of a saved item is changed: from now, or from the next money month */
+function itemSrc(f) {
+  var p = f.key.split('/'), list = p[0] === 'inc' ? S.incomes : S.bills;
+  return p[1] === 'new' ? null : list.filter(function (x) { return x.id === p[1]; })[0] || null;
+}
+function amtChanged(f) { var src = itemSrc(f), a = round2(num(f.amount)); return !!(src && a > 0 && Math.abs(a - src.amount) > 0.004); }
+function amtWhenHtml(f) {
+  var src = itemSrc(f); if (!src) return '';
+  var h = '', nm = nextMoneyMonth();
+  if (src.nextFrom && src.nextFrom > iso(today())) h += '<div class="card soft tight row"><span class="grow small">Changes to <b>' + money(src.nextAmount) + '</b> from ' + dayMonth(parseISO(src.nextFrom)) + '.</span><button class="btn sm ghost" style="width:auto" data-act="cancelNextAmt" data-id="' + f.key + '">Cancel this change</button></div>';
+  if (!amtChanged(f)) return h;
+  return h + '<section class="col" style="gap:.5rem"><h2 class="sec-title">From when?</h2><div class="col" style="gap:.4rem">' +
+    '<button type="button" class="choice" style="justify-content:flex-start;text-align:left;padding:.6rem .85rem" data-act="pick" data-group="item.when" data-val="next" aria-pressed="' + (f.when === 'next') + '">From my next pay day (' + dayMonth(nm) + ') – this month stays as it is</button>' +
+    '<button type="button" class="choice" style="justify-content:flex-start;text-align:left;padding:.6rem .85rem" data-act="pick" data-group="item.when" data-val="now" aria-pressed="' + (f.when === 'now') + '">From now – this month changes too</button></div></section>';
+}
 function itemNextHtml(f, id) {
   var fr = itemFreq(f);
   if (!fr || !/^\d{4}-\d{2}-\d{2}$/.test(f.date)) return '';
@@ -1352,9 +1390,15 @@ function saveItem(kind, id) {
   var dt = parseISO(f.date), list = kind === 'inc' ? S.incomes : S.bills;
   var data = { name: f.name.trim(), amount: amt, freq: fr.freq, n: fr.n || null, day: dt.getDate(), weekday: dt.getDay(), start: f.date };
   if (kind === 'inc') data.shift = f.shift || 'none';
+  if (amtChanged(f)) {
+    if (f.when !== 'next' && f.when !== 'now') { f.err = 'Please choose when the new amount starts.'; render(); return; }
+    var src0 = itemSrc(f), t0 = iso(today());
+    if (f.when === 'next') { data.amount = src0.amount; data.nextAmount = amt; data.nextFrom = iso(nextMoneyMonth()); }
+    else { data.prevAmount = src0.amount; data.prevBefore = period().startIso; data.nextAmount = undefined; data.nextFrom = undefined; void t0; }
+  }
   if (id === 'new') { data.id = uid(); data.added = iso(today()); data.category = kind === 'inc' ? 'Wages' : 'Bills'; list.push(data); }
-  else list.forEach(function (x) { if (x.id === id) Object.keys(data).forEach(function (k) { x[k] = data[k]; }); });
-  save(); ui.item = null; toast('Saved'); go(ui.itemBack || defBack('item'));
+  else list.forEach(function (x) { if (x.id === id) Object.keys(data).forEach(function (k) { if (data[k] === undefined) delete x[k]; else x[k] = data[k]; }); });
+  save(); ui.item = null; toast(data.nextFrom ? 'Saved – ' + money(data.nextAmount) + ' from ' + dayMonth(parseISO(data.nextFrom)) : 'Saved'); go(ui.itemBack || defBack('item'));
 }
 
 /* ===== Money Planner – cards, warnings, buying, extras ===== */
@@ -1877,7 +1921,7 @@ var HELP = {
   pots: ['About savings pots', [['Jars', 'Show how full each pot is.'], ['Each month', 'This amount is set aside on pay day, like a bill.'], ['Tap a pot', 'To put money in, take money out, or change it.']]],
   pot: ['About this pot', [['Put money in', 'Moves money from my spending money into the pot.'], ['Take money out', 'Moves money from the pot back into my spending money.']]],
   streak: ['About good days', [['A good day', 'By the end of that day, my spending this month so far was on track. Today would have shown the green tick.'], ['Days in a row', 'Starts again after a day that was ahead of the line. The good days still count.']]],
-  item: ['About regular money', [['How often', 'Weekly, every 4 weeks, monthly, every 3 months or yearly. “Something else” is for any other number of weeks or months.'], ['Spread out', 'For things that are not monthly, the app sets aside a share every month.'], ['Set aside so far', 'The bar shows how much has built up towards the next payment. That money is in my bank account – it should not be spent.'], ['Weekends and bank holidays', 'For money coming in, choose whether it arrives the working day before, the working day after, or always on the date.'], ['Next payment', 'The box shows the real date the money is due next.']]],
+  item: ['About regular money', [['From when?', 'When I change the amount, I can choose “From my next pay day” so this month stays as it is, or “From now”.'], ['How often', 'Weekly, every 4 weeks, monthly, every 3 months or yearly. “Something else” is for any other number of weeks or months.'], ['Spread out', 'For things that are not monthly, the app sets aside a share every month.'], ['Set aside so far', 'The bar shows how much has built up towards the next payment. That money is in my bank account – it should not be spent.'], ['Weekends and bank holidays', 'For money coming in, choose whether it arrives the working day before, the working day after, or always on the date.'], ['Next payment', 'The box shows the real date the money is due next.']]],
   tocome: ['About money not here yet', [['What it is', 'Regular money that is due later in this money month.'], ['Already counted', 'It is already included in “Left this month”, so I should not spend it before it arrives.']]],
   extras: ['About my extras', [['What counts', 'Anything I marked “No, an extra” when I added it.'], ['Why it helps', 'It shows how much went on things I had not planned, and what they were for.']]],
   leftover: ['About sharing out', [['Type the amounts', 'Put some in each pot, some in spending money, or leave some where it is.'], ['The rest', 'Fills that box with whatever has not been shared yet.'], ['Real money', 'The app only keeps track. Move the money in my banking app too.']]],
@@ -2327,6 +2371,7 @@ var ACTIONS = {
     var g = el.getAttribute('data-group'), v = el.getAttribute('data-val');
     if (g === 'add.type' && ui.add) { ui.add.type = v; ui.add.cat = v === 'out' ? 'Food shop' : 'Wages'; }
     else if (g === 'debt.type' && ui.debt) { ui.debt.type = v; if (!ui.debt.colourSet) ui.debt.colour = DEBT_COLOURS[v] || ui.debt.colour; }
+    else if (g === 'item.when' && ui.item) { ui.item.when = v; ui.item.err = ''; }
     else if (g === 'card.billQ' && ui.card) { ui.card.billQ = v; ui.card.err = ''; }
     else if (g === 'debt.colour' && ui.debt) { ui.debt.colour = v; ui.debt.colourSet = true; }
     else setByPath(g, v);
@@ -2392,6 +2437,11 @@ var ACTIONS = {
   cardPaid: function (el) { var a = payable(el.getAttribute('data-id')); if (!a) return; var amt = Math.min(a.payment, a.balance || 0); a.balance = round2(Math.max(0, (a.balance || 0) - a.payment)); a.lastPaid = monthKey(today()); save(); toast(money(amt) + ' taken off ' + (a.limit !== undefined ? 'the ' + a.name : debtTitle(a))); render(); },
   dismiss: function (el) { ui.dismissed[el.getAttribute('data-key')] = true; render(); },
   saveCard: function (el) { var id = el && el.getAttribute ? el.getAttribute('data-id') : el; saveCard(id); },
+  cancelNextAmt: function (el) {
+    var p = el.getAttribute('data-id').split('/'), list = p[0] === 'inc' ? S.incomes : S.bills, b = list.filter(function (x) { return x.id === p[1]; })[0];
+    if (!b || !b.nextFrom) return;
+    delete b.nextAmount; delete b.nextFrom; save(); toast('Change cancelled'); render();
+  },
   stmtSave: function (el) {
     var id = el.getAttribute('data-id'), a = acct(id); if (!a || !hasStmt(a)) return;
     var raw = ui.stmtIn ? ui.stmtIn[id] : '', amt = round2(num(raw));
@@ -2684,6 +2734,7 @@ document.addEventListener('input', function (e) {
     var sh = document.querySelector('[data-iv="share"]'), nx = document.querySelector('[data-iv="next"]');
     if (sh) sh.innerHTML = itemShareHtml(ui.item);
     if (nx) nx.innerHTML = itemNextHtml(ui.item, nx.getAttribute('data-id'));
+    var aw = document.querySelector('[data-iv="amtwhen"]'); if (aw) aw.innerHTML = amtWhenHtml(ui.item);
   }
   if (p[0] === 'card' && (p[1] === 'stmtDay' || p[1] === 'payDay')) { var bq = document.querySelector('[data-pv="billq"]'); if (bq) bq.innerHTML = cardBillQHtml(ui.card, ui.card.key === 'new' ? null : acct(ui.card.key)); }
   if ((p[0] === 'card' || p[0] === 'debt') && /^(name|owedTo|balance)$/.test(p[1])) {
@@ -2734,12 +2785,13 @@ window.addEventListener('hashchange', function () {
 window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); installPrompt = e; if (route().indexOf('install') === 0 || !isStandalone()) render(); });
 window.addEventListener('appinstalled', function () { installPrompt = null; });
 window.addEventListener('pageshow', function () { render(); });
-document.addEventListener('visibilitychange', function () { if (!document.hidden) { applyMonthlyPots(); save(); render(); } });
+document.addEventListener('visibilitychange', function () { if (!document.hidden) { applyMonthlyPots(); foldAmounts(); save(); render(); } });
 
 /* ---------- start ---------- */
 (function start() {
   if (!S.startDate && S.setupDone) S.startDate = iso(today());
   if (S.setupDone) applyMonthlyPots();
+  foldAmounts();
   save();
   setBacks(route());
   render();

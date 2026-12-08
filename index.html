@@ -257,7 +257,7 @@ h1:focus{outline:none}
 /* ===== Money Planner – core: storage, dates, money maths ===== */
 
 var STORE_KEY = 'moneyPlanner.v1';
-var APP_VERSION = '1.11.0';
+var APP_VERSION = '1.11.1';
 
 function uid() { return Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4); }
 
@@ -634,9 +634,12 @@ function txInMonth(d) { return txInPeriod(period(d)); }
 /* how Today judges the pace of spending. Used for Today and for every past day on the calendar,
    so the two always agree. LEEWAY: how far past the line spending can be (as a share of the month) before amber. */
 var LEEWAY = 0.05;
-function paceStatus(budget, days, dom, spent) {
-  var left = budget - spent, daysLeft = days - dom + 1;
-  var lineFrac = (dom - 1) / days, usedFrac = budget > 0 ? spent / budget : (spent > 0 ? 1 : 0);
+/* budget and spent here are for the line: the planned spending money, and spending less any one-off money in
+   (pot withdrawals, gifts, refunds) and leaving out moves into pots. left is the real money left this month. */
+function paceStatus(budget, days, dom, spent, left) {
+  if (left === undefined) left = budget - spent;
+  var daysLeft = days - dom + 1;
+  var lineFrac = (dom - 1) / days, usedFrac = budget > 0 ? Math.max(0, spent) / budget : (spent > 0 ? 1 : 0);
   var perDay = Math.max(0, left / daysLeft), plannedDaily = budget / days;
   if (left <= 0.004) return 'stop';
   if (usedFrac > lineFrac + LEEWAY || (plannedDaily > 0 && perDay < plannedDaily * 0.6)) return 'warn';
@@ -646,36 +649,42 @@ function calc(d) {
   d = d || today();
   var p = plan(d), pr = period(d);
   var days = pr.days, dom = diffDays(pr.start, d) + 1, dIso = iso(d);
-  var inMonth = 0, spent = 0, spentBefore = 0, spentToday = 0;
+  var inMonth = 0, inSoFar = 0, inToday = 0, potOut = 0, potToday = 0, spent = 0, spentBefore = 0, spentToday = 0;
   S.tx.forEach(function (t) {
     if (t.date < pr.startIso || t.date > pr.endIso) return;
-    if (t.type === 'in') { inMonth += t.amount; return; }
+    if (t.type === 'in') { inMonth += t.amount; if (t.date <= dIso) inSoFar += t.amount; if (t.date === dIso) inToday += t.amount; return; }
     if (t.type !== 'out') return;           // cash withdrawals and bank-only moves are not spending
     if (isAhead(t)) return;                 // booked ahead: already taken off below
     if (t.date > dIso) return;
     spent += t.amount;
+    if (t.potId) { potOut += t.amount; if (t.date === dIso) potToday += t.amount; }
     if (t.date < dIso) spentBefore += t.amount; else spentToday += t.amount;
   });
   var ahead = aheadTotal(pr);
   var budget = p.spending + inMonth - ahead;
   var left = budget - spent;
   var daysLeft = days - dom + 1;
-  var startLeft = budget - spentBefore;
+  // money in today and pot moves today change what is left before today's share is worked out,
+  // so spending pot money today, or saving into a pot today, does not use up today's amount
+  var startLeft = budget - inToday - spentBefore - potToday;
   var daily = Math.max(0, startLeft / daysLeft);
-  var todayLeft = Math.max(0, daily - spentToday);
+  var todayNet = spentToday - inToday - potToday;
+  var todayLeft = Math.max(0, daily - todayNet);
   var toSunday = (7 - d.getDay()) % 7; // days after today until Sunday
   var weekDays = Math.min(toSunday + 1, daysLeft);
-  var weekLeft = Math.max(0, daily * weekDays - spentToday);
+  var weekLeft = Math.max(0, daily * weekDays - todayNet);
   var plannedDaily = budget / days;
   var lineFrac = (dom - 1) / days;
-  var usedFrac = budget > 0 ? spent / budget : (spent > 0 ? 1 : 0);
+  var paceBudget = p.spending - ahead, paceSpent = spent - potOut - inSoFar;
+  var usedFrac = paceBudget > 0 ? Math.max(0, paceSpent) / paceBudget : (paceSpent > 0 ? 1 : 0);
+  var paceAdjusted = potOut > 0.004 || inSoFar > 0.004;
   var perDay = Math.max(0, left / daysLeft);
-  var status = paceStatus(budget, days, dom, spent);
+  var status = paceStatus(paceBudget, days, dom, paceSpent, left);
   var pd = nextPayday(d);
   return {
     plan: p, period: pr, budget: budget, ahead: ahead, inMonth: inMonth, spent: spent, spentToday: spentToday, left: left,
     days: days, dom: dom, daysLeft: daysLeft, daily: daily, todayLeft: todayLeft, weekLeft: weekLeft, weekDays: weekDays,
-    plannedDaily: plannedDaily, lineFrac: lineFrac, usedFrac: usedFrac, perDay: perDay, status: status,
+    plannedDaily: plannedDaily, lineFrac: lineFrac, usedFrac: usedFrac, paceAdjusted: paceAdjusted, potOut: potOut, inSoFar: inSoFar, perDay: perDay, status: status,
     payday: pd, daysToPay: pd ? diffDays(d, pd) : null
   };
 }
@@ -683,18 +692,22 @@ function calc(d) {
 /* a day is "on track" if, at the end of it, Today would have shown the green tick (same rule, same leeway).
    Results are keyed by date (YYYY-MM-DD). */
 function periodResults(pr, upTo) {
-  var p = plan(pr.start), inMonth = 0;
-  S.tx.forEach(function (t) { if (t.type === 'in' && t.date >= pr.startIso && t.date <= pr.endIso) inMonth += t.amount; });
-  var base = p.spending + inMonth, ahead = aheadIn(pr), run = 0, res = {};
+  var p = plan(pr.start), inMonth = 0, inOn = {}, potOn = {};
+  S.tx.forEach(function (t) {
+    if (t.date < pr.startIso || t.date > pr.endIso) return;
+    if (t.type === 'in') { inMonth += t.amount; inOn[t.date] = (inOn[t.date] || 0) + t.amount; }
+    else if (t.type === 'out' && t.potId && !isAhead(t)) potOn[t.date] = (potOn[t.date] || 0) + t.amount;
+  });
+  var ahead = aheadIn(pr), run = 0, pace = 0, res = {};
   var startIso = S.startDate || '0000-00-00';
   for (var i = 0; i < pr.days; i++) {
     var dt = addDays(pr.start, i), k = iso(dt);
-    run += spentOn(k);
+    run += spentOn(k); pace += spentOn(k) - (potOn[k] || 0) - (inOn[k] || 0);
     if (upTo && dt >= upTo) break;
     if (k < startIso) continue;
     // money booked ahead only lowers the line from the day it was added, so earlier days never change
-    var budget = base - ahead.reduce(function (s, t) { return s + (addedOn(t) <= k ? t.amount : 0); }, 0);
-    res[k] = paceStatus(budget, pr.days, i + 1, run) === 'ok' ? 'ok' : 'over';
+    var ah = ahead.reduce(function (s, t) { return s + (addedOn(t) <= k ? t.amount : 0); }, 0);
+    res[k] = paceStatus(p.spending - ah, pr.days, i + 1, pace, p.spending + inMonth - ah - run) === 'ok' ? 'ok' : 'over';
   }
   return res;
 }
@@ -1107,7 +1120,8 @@ function vToday() {
     '<div class="tile"><span class="l">Left this month</span><span class="v">' + money0(c.left) + '</span></div></div>' + keepLine(c) + bankLines(d) + '</section>';
   h += '<section class="card"><div class="row between"><b>Spending money this month</b><span class="muted">' + money0(c.budget) + '</span></div>' +
     (startDay() !== 1 ? '<span class="small muted" style="margin-top:-.4rem">' + periodLabel(c.period) + '</span>' : '') + aheadLine(c) + '<div role="img" aria-label="Used ' + Math.round(used) + ' percent. The black line shows where you should be by today.">' + bar(used, STATUS_FILL[c.status], '', c.lineFrac * 100) + '</div>' +
-    '<div class="row between small muted"><span>Used ' + money0(c.spent) + ' (' + Math.round(c.usedFrac * 100) + '%)</span><span>Black line = where I should be today</span></div>' + (function () {
+    '<div class="row between small muted"><span>Used ' + money0(c.spent) + (c.paceAdjusted ? '' : ' (' + Math.round(c.usedFrac * 100) + '%)') + '</span><span>Black line = where I should be today</span></div>' +
+    (c.paceAdjusted ? '<span class="small muted">The bar and line leave out money moved to or from pots, and other one-off money in, so they only show my planned spending.</span>' : '') + (function () {
       var ex = extrasInfo(d);
       if (!ex.count) return '';
       var pct = c.spent > 0 ? Math.round(ex.total / c.spent * 100) : 0;

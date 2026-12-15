@@ -257,7 +257,7 @@ h1:focus{outline:none}
 /* ===== Money Planner – core: storage, dates, money maths ===== */
 
 var STORE_KEY = 'moneyPlanner.v1';
-var APP_VERSION = '1.11.1';
+var APP_VERSION = '1.12.0';
 
 function uid() { return Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4); }
 
@@ -546,8 +546,8 @@ function payoff(x, from) {
 function shareCounts(b, pr) { return !isSpread(b) || spreadStart(b) <= pr.endIso; }
 function plan(d) {
   var inc = 0, out = 0, sav = 0, pr = period(d || today());
-  S.incomes.forEach(function (i) { inc += perMonth(amtOn(i, pr.startIso), i.freq, i.n); });
-  allBills().forEach(function (b) { if (shareCounts(b, pr)) out += perMonth(amtOn(b, pr.startIso), b.freq, b.n); });
+  S.incomes.forEach(function (i) { if (!(i.added > pr.endIso)) inc += perMonth(amtOn(i, pr.startIso), i.freq, i.n); });
+  allBills().forEach(function (b) { if (!(b.added > pr.endIso) && shareCounts(b, pr)) out += perMonth(amtOn(b, pr.startIso), b.freq, b.n); });
   S.pots.forEach(function (p) { sav += p.monthly || 0; });
   var k = keepAmount(), shown = S.settings.keep && S.settings.keep.show;
   // when the keep-back amount is hidden it is shown as part of "Saving", so it never looks like spare money
@@ -1003,7 +1003,7 @@ function reminders(d) {
   if (kd && kd.amount > 0 && (kd.pot || S.settings.keep.show) && diffDays(pr.start, d) <= 7 && !ui.dismissed['keep:' + pr.startIso]) {
     out.push('<div class="card ok"><div class="row top">' + sig('ok', 28) + '<div class="col"><b class="ok-ink">' + money2(kd.amount) + ' kept last month</b><span class="small">' + (kd.pot ? 'Moved into my ' + esc(kd.pot) + ' pot.' : 'It stays in my account.') + '</span></div></div><button class="btn sm ghost" data-act="dismiss" data-key="keep:' + pr.startIso + '">OK</button></div>');
   }
-  var askLeft = !S.leftoverDone[pr.startIso] && !payUnconfirmed && !S.payLate && diffDays(pr.start, d) <= 7 && S.startDate && S.startDate <= prevPr.startIso;
+  var askLeft = !S.leftoverDone[pr.startIso] && !payUnconfirmed && !S.payLate && diffDays(pr.start, d) <= 7 && S.startDate && S.startDate <= iso(addDays(prevPr.start, 6));
   if (askLeft) {
     var prev = calc(addDays(pr.start, -1));
     if (prev.left > 0.5) {
@@ -1012,6 +1012,15 @@ function reminders(d) {
         '<button class="btn sm sec" data-act="leftCarry" data-val="' + prev.left.toFixed(2) + '">Add it all to this month’s spending money</button>' +
         '<button class="btn sm ghost" data-act="leftLeave">Leave it</button></div></div>');
     } else S.leftoverDone[pr.startIso] = true;
+  }
+  var askShown = askLeft && !S.leftoverDone[pr.startIso];
+  if (!askShown && !payUnconfirmed && diffDays(pr.start, d) <= 7 && S.startDate && S.startDate <= prevPr.endIso && !ui.dismissed['lastm:' + pr.startIso]) {
+    var lm = calc(addDays(pr.start, -1)), kd2 = S.keepDone[pr.startIso];
+    out.push('<div class="card tight"><div class="row top"><span class="ico-box">' + ic('cal', 22) + '</span><div class="col"><b>Last money month</b><span class="small muted">' + periodLabel(prevPr) + '</span>' +
+      '<span>' + (lm.left >= 0 ? '<b>' + money2(lm.left) + '</b> left at the end' : 'Went over by <b>' + money2(-lm.left) + '</b>') + '</span>' +
+      (kd2 && kd2.amount > 0 ? '<span class="small muted">Plus ' + money2(kd2.amount) + ' kept back' + (kd2.pot ? ' (moved into my ' + esc(kd2.pot) + ' pot)' : '') + '.</span>' : '') + '</div></div>' +
+      '<div class="btnrow"><button class="btn sm sec" data-act="seeMonth" data-val="-1">See last month</button>' +
+      (!S.leftoverDone[pr.startIso] && lm.left > 0.5 && !payUnconfirmed ? '<a class="btn sm" href="#leftover">Share it out</a>' : '<button class="btn sm ghost" data-act="dismiss" data-key="lastm:' + pr.startIso + '">OK</button>') + '</div></div>');
   }
   if (mi && followsPay()) {
     if (S.payLate) {
@@ -1215,9 +1224,46 @@ function saveAdd() {
 }
 
 /* ---------- Money in & out ---------- */
+function inoutMonthBar(off, pr) {
+  var first = period(parseISO(S.startDate || iso(today())));
+  var canBack = pr.start > first.start;
+  return '<div class="row between card tight" style="padding:.4rem .5rem">' +
+    '<button class="btn sm ghost" style="width:auto" data-act="seeMonth" data-val="' + (off - 1) + '"' + (canBack ? '' : ' disabled') + ' aria-label="Earlier month">‹ Earlier</button>' +
+    '<b class="small" style="text-align:center">' + (off === 0 ? 'This money month' : off === -1 ? 'Last money month' : periodLabel(pr)) + '</b>' +
+    '<button class="btn sm ghost" style="width:auto" data-act="seeMonth" data-val="' + (off + 1) + '"' + (off < 0 ? '' : ' disabled') + ' aria-label="Later month">Later ›</button></div>';
+}
+function pastMonthHtml(pr) {
+  var c = calc(pr.end), p = c.plan, h = '';
+  function line(label, amt, sign, strong) {
+    return '<div class="row between"' + (strong ? ' style="font-weight:700;border-top:1px solid var(--line);padding-top:.4rem"' : '') + '><span>' + label + '</span><span style="white-space:nowrap">' + (sign ? sign + '\u00a0' : '') + money2(Math.abs(amt)) + '</span></div>';
+  }
+  h += '<section class="card col" style="gap:.4rem"><b>How the month added up</b>' +
+    line('Regular money in', p.income, '') +
+    (c.inMonth > 0.004 ? line('One-off money in (including from pots)', c.inMonth, '+') : '') +
+    line('Bills', p.bills, '−') +
+    (p.savings > 0.004 ? line('Into pots on pay day', p.savings, '−') : '') +
+    (p.keep > 0.004 ? line('Kept back', p.keep, '−') : '') +
+    (c.ahead > 0.004 ? line('Booked-ahead payments', c.ahead, '−') : '') +
+    line('Spending money that month', c.budget, '', true) +
+    line('Spent (including money put into pots)', c.spent, '−') +
+    '<div class="row between" style="font-weight:700;font-size:1.1rem;border-top:1px solid var(--line);padding-top:.4rem"><span>' + (c.left >= 0 ? 'Left at the end' : 'Went over by') + '</span><span class="' + (c.left >= 0 ? 'ok-ink' : 'err') + '">' + money2(Math.abs(c.left)) + '</span></div>';
+  var nxt = period(addDays(pr.end, 1)), kd = S.keepDone[nxt.startIso];
+  if (kd && kd.amount > 0) h += '<span class="small muted">' + money2(kd.amount) + ' was kept back' + (kd.pot ? ' and moved into my ' + esc(kd.pot) + ' pot.' : ' and stayed in my account.') + '</span>';
+  if (S.leftoverDone[nxt.startIso] && c.left > 0.5) h += '<span class="small muted">What was left has been dealt with (shared out or left).</span>';
+  h += '</section>';
+  var list = txInPeriod(pr).filter(function (t) { return t.type === 'in' || t.type === 'out'; }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+  h += '<section class="list"><h2 class="sec-title">One-offs that month (' + list.length + ')</h2>' + (list.length ? list.map(function (t) {
+    return '<div class="item"><span class="ico-box">' + catIcon(t.category, 22) + '</span><span class="grow col"><span class="name">' + esc(t.name) + '</span><span class="meta">' + shortDate(parseISO(t.date)) + (t.type === 'in' ? ' · money in' : t.planned === false ? ' · an extra' : '') + '</span></span><span class="amt">' + (t.type === 'in' ? '+' : '') + money2(t.amount) + '</span></div>';
+  }).join('') : '<p class="muted small">Nothing added that month.</p>') + '</section>';
+  h += '<p class="small muted">Bills and regular money are shown as they were planned for that month.</p>';
+  return h;
+}
 function vInOut() {
-  var d = today(), p = plan();
-  var h = header('Money in &amp; out', periodLabel(period(d)));
+  var d = today(), off = Math.min(0, ui.inoutOff || 0), mpr = period(d);
+  for (var mi2 = 0; mi2 > off; mi2--) mpr = period(addDays(mpr.start, -1));
+  if (off < 0) return header('Money in &amp; out', periodLabel(mpr)) + inoutMonthBar(off, mpr) + pastMonthHtml(mpr);
+  var p = plan();
+  var h = header('Money in &amp; out', periodLabel(period(d))) + (S.startDate && S.startDate < period(d).startIso ? inoutMonthBar(0, period(d)) : '');
   var tot = Math.max(p.income, p.bills + p.savings + p.keep + Math.max(p.spending, 0)) || 1;
   h += '<section class="card"><div class="row between"><b>Where my ' + money0(p.income) + ' goes</b><span class="muted small">each month</span></div>' +
     '<div class="stack" role="img" aria-label="Bills ' + money0(p.bills) + ', saving ' + money0(p.savingShown) + (p.keepShown ? ', kept back ' + money0(p.keepShown) : '') + ', spending money ' + money0(p.spending) + '">' +
@@ -1922,7 +1968,7 @@ function vTour(n) {
 var HELP = {
   today: ['About the Today screen', [['The big number', 'How much I can spend today. My bills and savings are already taken off.'], ['Left this week and this month', 'The same money, shown for the rest of the week and the rest of the month.'], ['The bar', 'How much spending money I have used. The black line shows where I should be by today.'], ['The signal at the top', 'Green circle: on track. Amber triangle: slow down. Red octagon: stop spending on extras.'], ['Coming out soon', 'Bills due in the next 7 days. The first 3 show – tap “Show all” to see the rest.']]],
   add: ['Adding money in or out', [['Money in or out', 'Choose which one first.'], ['Just once or regular', '“Just once” is for everyday spending. Weekly, monthly or yearly adds it to my regular bills or income.'], ['Paid with a card', 'If I pick a credit or store card, its balance goes up by the same amount.'], ['Was this in my plan?', 'Choose “No, an extra” for anything I had not planned, like a treat. It still comes out of my spending money the same way. It lets me see how much went on extras this month.'], ['A later date', 'If something is just once and I pick a later date, the money is set aside straight away. My daily amount goes down a little now, not a lot on the day. It shows in “Coming out soon” and on the calendar.']]],
-  inout: ['About Money in & out', [['Counts as … a month', 'For things that are not monthly, this is the share counted each month.'], ['Set aside bar', 'For bills that come less often than monthly: how much has built up towards the next one.'], ['The coloured bar', 'Shows how my money coming in is split between bills, saving and spending money.'], ['Regular', 'Things that happen every week or month. Tap one to change it.'], ['One-offs', 'Everything I added this month. Tap one to delete it. Extras have an amber “Extra” tag.']]],
+  inout: ['About Money in & out', [['Earlier and Later', 'Look back at past money months: what came in, what went out and what was left at the end.'], ['Counts as … a month', 'For things that are not monthly, this is the share counted each month.'], ['Set aside bar', 'For bills that come less often than monthly: how much has built up towards the next one.'], ['The coloured bar', 'Shows how my money coming in is split between bills, saving and spending money.'], ['Regular', 'Things that happen every week or month. Tap one to change it.'], ['One-offs', 'Everything I added this month. Tap one to delete it. Extras have an amber “Extra” tag.']]],
   calendar: ['About the calendar', [['Green circle', 'On track: by the end of that day, my spending this month so far was on track. Today would have shown the green tick.'], ['Amber triangle', 'Ahead of the line: my spending this month so far was past the line by the end of that day. It may not mean I spent anything that day.'], ['Dark square', 'A bill goes out that day.'], ['Green arrow', 'Money comes in that day.'], ['Tap a day', 'See what happens on that day.'], ['Bills that are not monthly', 'They show the full amount on the day they go out, and how much is counted for them each month.']]],
   cards: ['About What I owe', [['Two lists', 'Cards and store accounts, and other debts and loans. Switch between them with the buttons at the top.'], ['Card bar', 'How much of the limit I have used. Amber means close to the limit.'], ['Green bar on a debt', 'How much of it I have paid off so far.'], ['Interest', 'About how much each one costs me each month. It is an estimate.'], ['Tap one', 'To change it or record a payment.']]],
   debt: ['About this debt', [['Who it is owed to', 'The company, bank or person.'], ['It started at', 'The amount at the start, so the app can show how much is paid off.'], ['Monthly payment', 'Set aside like a bill until the debt is paid off.'], ['Paid off by', 'An estimate using the payment and the APR.']]],
@@ -2456,6 +2502,7 @@ var ACTIONS = {
     if (!b || !b.nextFrom) return;
     delete b.nextAmount; delete b.nextFrom; save(); toast('Change cancelled'); render();
   },
+  seeMonth: function (el) { ui.inoutKeep = true; ui.inoutOff = Math.min(0, parseInt(el.getAttribute('data-val'), 10) || 0); if (route().split('/')[0] !== 'inout') go('inout'); else render(); window.scrollTo(0, 0); },
   stmtSave: function (el) {
     var id = el.getAttribute('data-id'), a = acct(id); if (!a || !hasStmt(a)) return;
     var raw = ui.stmtIn ? ui.stmtIn[id] : '', amt = round2(num(raw));
@@ -2770,6 +2817,8 @@ document.addEventListener('keydown', function (e) {
 /* where the Back button and Save go from a form: the screen the form was opened from */
 function setBacks(r) {
   var base = r.split('/')[0];
+  if (base === 'inout' && !ui.inoutKeep) ui.inoutOff = 0;
+  ui.inoutKeep = false;
   if (base === 'setup') { ui.itemBack = r; ui.cardBack = r; ui.potBack = r; ui.debtBack = r; }
   else if (base === 'checkin') { ui.cardBack = 'checkin'; ui.debtBack = 'checkin'; }
   else if (base === 'inout') ui.itemBack = 'inout';

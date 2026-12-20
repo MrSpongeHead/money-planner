@@ -257,7 +257,7 @@ h1:focus{outline:none}
 /* ===== Money Planner – core: storage, dates, money maths ===== */
 
 var STORE_KEY = 'moneyPlanner.v1';
-var APP_VERSION = '1.12.0';
+var APP_VERSION = '1.12.1';
 
 function uid() { return Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4); }
 
@@ -367,6 +367,7 @@ function perMonth(amount, freq, n) {
 }
 function dueDayInMonth(item, y, m) { return Math.min(item.day || 1, dim(y, m)); }
 function nominalOccurs(item, d) {
+  if (item.countFrom && item.start && iso(d) < item.start) return false;   // nothing before its first date
   if (item.freq === 'monthly') return d.getDate() === dueDayInMonth(item, d.getFullYear(), d.getMonth());
   if (item.freq === 'weekly') return d.getDay() === (item.weekday || 0);
   if (item.freq === 'fourweekly') { if (!item.start) return false; var k = diffDays(parseISO(item.start), d); return k >= 0 && k % 28 === 0; }
@@ -546,8 +547,8 @@ function payoff(x, from) {
 function shareCounts(b, pr) { return !isSpread(b) || spreadStart(b) <= pr.endIso; }
 function plan(d) {
   var inc = 0, out = 0, sav = 0, pr = period(d || today());
-  S.incomes.forEach(function (i) { if (!(i.added > pr.endIso)) inc += perMonth(amtOn(i, pr.startIso), i.freq, i.n); });
-  allBills().forEach(function (b) { if (!(b.added > pr.endIso) && shareCounts(b, pr)) out += perMonth(amtOn(b, pr.startIso), b.freq, b.n); });
+  S.incomes.forEach(function (i) { if (!(i.added > pr.endIso) && !(i.countFrom > pr.endIso)) inc += perMonth(amtOn(i, pr.startIso), i.freq, i.n); });
+  allBills().forEach(function (b) { if (!(b.added > pr.endIso) && !(b.countFrom > pr.endIso) && shareCounts(b, pr)) out += perMonth(amtOn(b, pr.startIso), b.freq, b.n); });
   S.pots.forEach(function (p) { sav += p.monthly || 0; });
   var k = keepAmount(), shown = S.settings.keep && S.settings.keep.show;
   // when the keep-back amount is hidden it is shown as part of "Saving", so it never looks like spare money
@@ -1307,6 +1308,7 @@ function vInOut() {
 }
 
 function pendingLabel(x) {
+  if (x.countFrom && x.countFrom > iso(today())) return ' · counts from ' + dayMonth(parseISO(x.countFrom));
   return x.nextFrom && x.nextFrom > iso(today()) ? ' · ' + money(x.nextAmount) + ' from ' + dayMonth(parseISO(x.nextFrom)) : '';
 }
 function shareLabel(x) {
@@ -1383,6 +1385,12 @@ function vItem(kind, id) {
   h += '<div data-iv="share">' + itemShareHtml(f) + '</div>';
   if (kind === 'bill' && !isNew) { var sb = S.bills.filter(function (x) { return x.id === id; })[0]; if (sb && isSpread(sb)) h += '<div class="card tight">' + setAsideHtml(sb) + '</div>'; }
   h += '<label class="fld">Next date it happens<span class="hint">' + (f.freq === 'monthly' ? 'It will then happen on this day each month.' : f.freq === 'weekly' ? 'It will then happen on this day each week.' : 'The app counts on from this date.') + '</span><input class="inp" type="date" data-bind="item.date" value="' + esc(f.date) + '"></label>';
+  if (firstLaterQ(f, isNew)) {
+    var nmS = period(parseISO(f.date));
+    h += '<section class="col" style="gap:.5rem"><h2 class="sec-title">Has one already ' + (kind === 'inc' ? 'come in' : 'come out') + ' this money month?</h2><span class="small muted">This money month is ' + periodLabel(period()) + '.</span><div class="col" style="gap:.4rem">' +
+      '<button type="button" class="choice" style="justify-content:flex-start;text-align:left;padding:.6rem .85rem" data-act="pick" data-group="item.already" data-val="no" aria-pressed="' + (f.already === 'no') + '">No – the first one is on ' + dayMonth(parseISO(f.date)) + '. Count it from my pay day on ' + dayMonth(nmS.start) + '.</button>' +
+      '<button type="button" class="choice" style="justify-content:flex-start;text-align:left;padding:.6rem .85rem" data-act="pick" data-group="item.already" data-val="yes" aria-pressed="' + (f.already === 'yes') + '">Yes – one ' + (kind === 'inc' ? 'came in' : 'came out') + ' this month too. Count it this month.</button></div></section>';
+  }
   if (kind === 'inc') {
     h += '<section class="col" style="gap:.5rem"><h2 class="sec-title">If it is due on a weekend or bank holiday, it is paid:</h2><div class="col" style="gap:.4rem">' + SHIFTS.map(function (x) {
       return '<button type="button" class="choice" style="justify-content:flex-start;text-align:left;padding:.6rem .85rem" data-act="pick" data-group="item.shift" data-val="' + x[0] + '" aria-pressed="' + (f.shift === x[0]) + '">' + x[1] + '</button>';
@@ -1440,6 +1448,12 @@ function itemNextHtml(f, id) {
   if (!np) return '';
   return '<div class="card soft tight"><b>Next payment: ' + longDate(np.actual) + '</b>' + (sameDay(np.nominal, np.actual) ? '' : '<span class="small">Moved from ' + longDate(np.nominal) + ', because ' + moveReason(tmp, np.nominal, np.actual) + '.</span>') + '</div>';
 }
+/* a new regular item whose first date is in a later money month: ask if one already happened this month */
+function firstLaterQ(f, isNew) {
+  if (!isNew || !/^\d{4}-\d{2}-\d{2}$/.test(f.date || '')) return false;
+  var fr = itemFreq(f); if (!fr || isSpread({ freq: fr.freq, n: fr.n })) return false;
+  return f.date > period().endIso;
+}
 function saveItem(kind, id) {
   var f = ui.item, amt = round2(num(f.amount));
   if (!f.name.trim()) { f.err = 'Please type a name.'; render(); return; }
@@ -1450,6 +1464,10 @@ function saveItem(kind, id) {
   var dt = parseISO(f.date), list = kind === 'inc' ? S.incomes : S.bills;
   var data = { name: f.name.trim(), amount: amt, freq: fr.freq, n: fr.n || null, day: dt.getDate(), weekday: dt.getDay(), start: f.date };
   if (kind === 'inc') data.shift = f.shift || 'none';
+  if (firstLaterQ(f, id === 'new')) {
+    if (f.already !== 'no' && f.already !== 'yes') { f.err = 'Please say if one has already ' + (kind === 'inc' ? 'come in' : 'come out') + ' this money month.'; render(); return; }
+    if (f.already === 'no') data.countFrom = period(dt).startIso;
+  }
   if (amtChanged(f)) {
     if (f.when !== 'next' && f.when !== 'now') { f.err = 'Please choose when the new amount starts.'; render(); return; }
     var src0 = itemSrc(f), t0 = iso(today());
@@ -2431,6 +2449,7 @@ var ACTIONS = {
     var g = el.getAttribute('data-group'), v = el.getAttribute('data-val');
     if (g === 'add.type' && ui.add) { ui.add.type = v; ui.add.cat = v === 'out' ? 'Food shop' : 'Wages'; }
     else if (g === 'debt.type' && ui.debt) { ui.debt.type = v; if (!ui.debt.colourSet) ui.debt.colour = DEBT_COLOURS[v] || ui.debt.colour; }
+    else if (g === 'item.already' && ui.item) { ui.item.already = v; ui.item.err = ''; }
     else if (g === 'item.when' && ui.item) { ui.item.when = v; ui.item.err = ''; }
     else if (g === 'card.billQ' && ui.card) { ui.card.billQ = v; ui.card.err = ''; }
     else if (g === 'debt.colour' && ui.debt) { ui.debt.colour = v; ui.debt.colourSet = true; }
